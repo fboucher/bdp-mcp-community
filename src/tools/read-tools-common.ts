@@ -5,7 +5,21 @@ import { formatPagedResponse } from './paged-response.js';
 
 export const DEFAULT_TAKE = 20;
 export const MAX_TAKE = 100;
-export const guidSchema = z.string().uuid();
+/** BDP calls its identifiers GUIDs and does not promise RFC 4122 version bits, so accept any 8-4-4-4-12 hex value. */
+export const guidSchema = z.guid();
+
+/** Strict ISO 8601 UTC timestamp ending in Z, with real calendar values (rejects e.g. 2025-02-30). */
+export function isUtcTimestamp(value: string): boolean {
+  const match = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/);
+  if (!match) return false;
+  const parsed = new Date(`${match[1]}Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === match[1];
+}
+
+/** Documented OData-style name search: `$filter=contains(name,'x')`. Single quotes are doubled per OData. */
+export function nameContainsFilter(nameContains: string | undefined): { $filter?: string } {
+  return nameContains === undefined ? {} : { $filter: `contains(name,'${nameContains.replaceAll("'", "''")}')` };
+}
 
 export const paginationSchema = {
   take: z.number().int().positive().optional()

@@ -6,6 +6,7 @@ import type { Config } from '../config.js';
 import {
   errorContent,
   guidSchema,
+  isUtcTimestamp,
   listQuery,
   pagedContent,
   page,
@@ -36,13 +37,6 @@ function measurementPath(ids: Record<string, string | undefined>): string {
   }
   const [id, scope] = selected[0]!;
   return `/api/${scope.route}/${encodeURIComponent(ids[id]!)}/MeasurementValues`;
-}
-
-function isUtcTimestamp(value: string): boolean {
-  const match = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/);
-  if (!match) return false;
-  const parsed = new Date(`${match[1]}Z`);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === match[1];
 }
 
 export function registerMeasurementTools(server: McpServer, client: BdpClient, config: Config): void {

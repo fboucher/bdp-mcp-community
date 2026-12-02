@@ -66,8 +66,10 @@ function resultText(result: Awaited<ReturnType<typeof callTool>>['result']): str
 describe('REST read tools over an in-memory MCP connection', () => {
   it.each([
     ['bdp_list_organizations', {}, '/api/Organizations'],
-    ['bdp_list_buildings', { siteId: id }, '/api/Buildings'],
+    ['bdp_list_buildings', {}, '/api/Buildings'],
+    ['bdp_list_buildings', { siteId: id }, `/api/Sites/${id}/Buildings`],
     ['bdp_list_floors', { buildingId: id }, `/api/Buildings/${id}/Floors`],
+    ['bdp_list_spaces', { buildingId: id }, `/api/Buildings/${id}/Spaces`],
     ['bdp_list_spaces', { floorId: id }, `/api/Floors/${id}/Spaces`],
     ['bdp_get_entity', { entityType: 'Building', id }, `/api/Buildings/${id}`],
     ['bdp_list_devices', { spaceId: id }, `/api/Spaces/${id}/Devices`],
@@ -154,6 +156,95 @@ describe('REST read tools over an in-memory MCP connection', () => {
     expect(result.isError).toBe(true);
     expect(resultText(result)).toContain('HTTP 404');
     expect(resultText(result)).not.toContain('private fixture');
+  });
+
+  it('accepts GUIDs that are not RFC 4122 versioned, since BDP only promises GUIDs', async () => {
+    for (const nonRfcId of ['00000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111']) {
+      const { result, apiRequests } = await callTool('bdp_list_floors', { buildingId: nonRfcId });
+      expect(result.isError).not.toBe(true);
+      expect(apiRequests[0]?.pathname).toBe(`/api/Buildings/${nonRfcId}/Floors`);
+    }
+  });
+
+  describe('documented filters only', () => {
+    it('sends the documented ontologyType and update-time filters for all buildings', async () => {
+      const { apiRequests } = await callTool('bdp_list_buildings', {
+        ontologyType: 'Building',
+        updatedAfter: '2025-01-01T00:00:00Z',
+        updatedBefore: '2025-02-01T00:00:00.5Z',
+      });
+      expect(apiRequests[0]?.pathname).toBe('/api/Buildings');
+      expect(Object.fromEntries(apiRequests[0]!.searchParams)).toEqual({
+        ontologyType: 'Building',
+        updatedAfter: '2025-01-01T00:00:00Z',
+        updatedBefore: '2025-02-01T00:00:00.5Z',
+        take: '20',
+        skip: '0',
+      });
+    });
+
+    it('lists a site\'s buildings with paging only, and never sends siteId as a query parameter', async () => {
+      const { apiRequests } = await callTool('bdp_list_buildings', { siteId: id });
+      expect(Object.fromEntries(apiRequests[0]!.searchParams)).toEqual({ take: '20', skip: '0' });
+    });
+
+    it.each([
+      [{ ontologyType: 'Building' }, 'ontologyType'],
+      [{ updatedAfter: '2025-01-01T00:00:00Z' }, 'updatedAfter'],
+    ])('rejects siteId combined with a filter the site route ignores (%j)', async (extra, name) => {
+      const { result, apiRequests } = await callTool('bdp_list_buildings', { siteId: id, ...extra });
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain(`siteId cannot be combined with ${name}`);
+      expect(apiRequests).toHaveLength(0);
+    });
+
+    it.each(['2025-01-01', '2025-02-30T00:00:00Z', '2025-01-01T00:00:00+02:00', 'yesterday'])(
+      'rejects the invalid timestamp %s before any API call',
+      async (bad) => {
+        const { result, apiRequests } = await callTool('bdp_list_buildings', { updatedAfter: bad });
+        expect(result.isError).toBe(true);
+        expect(resultText(result)).toContain('updatedAfter must be a valid ISO-8601 UTC timestamp');
+        expect(apiRequests).toHaveLength(0);
+      },
+    );
+
+    it('maps nameContains to the documented $filter and escapes single quotes', async () => {
+      for (const [tool, args] of [
+        ['bdp_list_organizations', {}],
+        ['bdp_list_floors', { buildingId: id }],
+      ] as const) {
+        const { apiRequests } = await callTool(tool, { ...args, nameContains: "O'Brien" });
+        expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'O''Brien')");
+        expect(apiRequests[0]?.searchParams.has('name')).toBe(false);
+      }
+    });
+
+    it('does not offer an undocumented exact-name parameter on the spatial list tools', async () => {
+      // Unknown keys must not silently reach BDP as a query parameter that it may ignore.
+      const { apiRequests } = await callTool('bdp_list_floors', { buildingId: id, name: 'Level 1' });
+      expect(apiRequests.every((url) => !url.searchParams.has('name'))).toBe(true);
+    });
+
+    it('lists spaces by building with ontologyType, and by floor without it', async () => {
+      const byBuilding = await callTool('bdp_list_spaces', { buildingId: id, ontologyType: 'Office' });
+      expect(byBuilding.apiRequests[0]?.pathname).toBe(`/api/Buildings/${id}/Spaces`);
+      expect(byBuilding.apiRequests[0]?.searchParams.get('ontologyType')).toBe('Office');
+
+      const byFloor = await callTool('bdp_list_spaces', { floorId: id });
+      expect(byFloor.apiRequests[0]?.pathname).toBe(`/api/Floors/${id}/Spaces`);
+      expect(byFloor.apiRequests[0]?.searchParams.has('ontologyType')).toBe(false);
+    });
+
+    it.each([
+      [{}, 'exactly one parent scope'],
+      [{ floorId: id, buildingId: id }, 'exactly one parent scope'],
+      [{ floorId: id, ontologyType: 'Office' }, 'ontologyType can only be used with buildingId'],
+    ])('rejects invalid space scoping %j', async (args, message) => {
+      const { result, apiRequests } = await callTool('bdp_list_spaces', args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain(message);
+      expect(apiRequests).toHaveLength(0);
+    });
   });
 
   it('returns an empty measurement page and handles 413 and 424 explicitly', async () => {

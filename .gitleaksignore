@@ -1,0 +1,3 @@
+# CI smoke test sends a throwaway bearer token ("example-token") to a container it starts itself.
+# gitleaks flags the curl Authorization header; it is not a real credential.
+dda8b3489c0368e741b9a643d777be265a130c8c:.github/workflows/ci.yml:curl-auth-header:49

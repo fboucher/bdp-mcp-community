@@ -6,6 +6,7 @@ import {
   errorContent,
   guidSchema,
   listQuery,
+  nameContainsFilter,
   pagedContent,
   page,
   paginationSchema,
@@ -45,11 +46,12 @@ export function registerDatasetTools(server: McpServer, client: BdpClient, confi
     description: 'List datasets visible to the configured BDP identity.',
     inputSchema: {
       ...paginationSchema,
-      name: z.string().min(1).optional().describe('Filter by an exact dataset name.'),
+      nameContains: z.string().min(1).optional()
+        .describe('Return only datasets whose name contains this text (BDP $filter contains(name,...)).'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, name }) => {
-    const request = listQuery(take, skip, { name });
+  }, async ({ take, skip, nameContains }) => {
+    const request = listQuery(take, skip, nameContainsFilter(nameContains));
     try {
       return pagedContent(await page(client, '/api/DataSets', request.query, request.take, request.skip), request.skip, request.take);
     } catch (error) {
@@ -75,12 +77,10 @@ export function registerDatasetTools(server: McpServer, client: BdpClient, confi
     inputSchema: {
       ...paginationSchema,
       datasetId: guidSchema.describe('GUID of the dataset.'),
-      commissionedStatus: z.string().min(1).optional()
-        .describe('Optionally filter by the BDP commissioned status.'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, datasetId, commissionedStatus }) => {
-    const request = listQuery(take, skip, { commissionedStatus });
+  }, async ({ take, skip, datasetId }) => {
+    const request = listQuery(take, skip);
     try {
       const path = `/api/DataSets/${encodeURIComponent(datasetId)}/MeasurementValues`;
       return pagedContent(await page(client, path, request.query, request.take, request.skip), request.skip, request.take);

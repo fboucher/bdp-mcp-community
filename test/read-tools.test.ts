@@ -73,7 +73,10 @@ describe('REST read tools over an in-memory MCP connection', () => {
     ['bdp_list_spaces', { floorId: id }, `/api/Floors/${id}/Spaces`],
     ['bdp_get_entity', { entityType: 'Building', id }, `/api/Buildings/${id}`],
     ['bdp_list_devices', { spaceId: id }, `/api/Spaces/${id}/Devices`],
+    ['bdp_list_devices', { buildingId: id }, `/api/Buildings/${id}/Devices`],
+    ['bdp_list_devices', { sourceId: id }, `/api/Sources/${id}/Devices`],
     ['bdp_list_device_groups', { sourceId: id }, `/api/Sources/${id}/DeviceGroups`],
+    ['bdp_list_device_groups', { buildingId: id }, `/api/Buildings/${id}/DeviceGroups`],
     ['bdp_list_sources', {}, '/api/Sources'],
     ['bdp_list_datasets', {}, '/api/DataSets'],
     ['bdp_get_dataset', { datasetId: id }, `/api/DataSets/${id}`],
@@ -244,6 +247,69 @@ describe('REST read tools over an in-memory MCP connection', () => {
       expect(result.isError).toBe(true);
       expect(resultText(result)).toContain(message);
       expect(apiRequests).toHaveLength(0);
+    });
+  });
+
+  describe('devices, device groups, sources and datasets: documented routes and filters only', () => {
+    it('sends ontologyType for devices by building, and nameContains for devices by space or source', async () => {
+      const byBuilding = await callTool('bdp_list_devices', { buildingId: id, ontologyType: 'Air_Temperature_Sensor_Equipment' });
+      expect(byBuilding.apiRequests[0]?.searchParams.get('ontologyType')).toBe('Air_Temperature_Sensor_Equipment');
+      expect(byBuilding.apiRequests[0]?.searchParams.has('$filter')).toBe(false);
+
+      for (const args of [{ spaceId: id }, { sourceId: id }]) {
+        const { apiRequests } = await callTool('bdp_list_devices', { ...args, nameContains: "Dave's" });
+        expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'Dave''s')");
+        expect(apiRequests[0]?.searchParams.has('ontologyType')).toBe(false);
+      }
+    });
+
+    it.each([
+      ['bdp_list_devices', { buildingId: id, nameContains: 'x' }, 'nameContains is not available with buildingId'],
+      ['bdp_list_devices', { spaceId: id, ontologyType: 'x' }, 'ontologyType can only be used with buildingId'],
+      ['bdp_list_devices', { sourceId: id, ontologyType: 'x' }, 'ontologyType can only be used with buildingId'],
+      ['bdp_list_device_groups', { buildingId: id, nameContains: 'x' }, 'nameContains is not available with buildingId'],
+      ['bdp_list_devices', {}, 'exactly one parent scope: buildingId, spaceId, sourceId'],
+      ['bdp_list_device_groups', { buildingId: id, sourceId: id }, 'exactly one parent scope: buildingId, sourceId'],
+    ])('rejects %s with %j before any API call', async (tool, args, message) => {
+      const { result, apiRequests } = await callTool(tool, args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain(message);
+      expect(apiRequests).toHaveLength(0);
+    });
+
+    it('does not offer parent routes that BDP does not document (devices by floor, groups by floor or space)', async () => {
+      for (const [tool, args] of [
+        ['bdp_list_devices', { floorId: id }],
+        ['bdp_list_device_groups', { floorId: id }],
+        ['bdp_list_device_groups', { spaceId: id }],
+      ] as const) {
+        const { result, apiRequests } = await callTool(tool, args);
+        expect(result.isError).toBe(true);
+        expect(apiRequests).toHaveLength(0);
+      }
+    });
+
+    it('lists device groups by source with nameContains', async () => {
+      const { apiRequests } = await callTool('bdp_list_device_groups', { sourceId: id, nameContains: 'AHU' });
+      expect(apiRequests[0]?.pathname).toBe(`/api/Sources/${id}/DeviceGroups`);
+      expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'AHU')");
+    });
+
+    it('sends only paging to the sources list, and nameContains to the datasets list', async () => {
+      const sources = await callTool('bdp_list_sources', { name: 'Gateway' });
+      expect([...sources.apiRequests[0]!.searchParams.keys()].sort()).toEqual(['skip', 'take']);
+
+      const datasets = await callTool('bdp_list_datasets', { nameContains: 'Energy' });
+      expect(datasets.apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'Energy')");
+      expect(datasets.apiRequests[0]?.searchParams.has('name')).toBe(false);
+    });
+
+    it('sends only paging for dataset measurement values', async () => {
+      const { apiRequests } = await callTool('bdp_get_dataset_measurement_values', {
+        datasetId: id,
+        commissionedStatus: '1',
+      });
+      expect([...apiRequests[0]!.searchParams.keys()].sort()).toEqual(['skip', 'take']);
     });
   });
 

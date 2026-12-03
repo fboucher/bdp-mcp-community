@@ -1,9 +1,10 @@
 # BDP MCP community server
 
 A Model Context Protocol (MCP) server for EcoStruxure Building Data Platform
-(BDP), with REST read tools, an opt-in dataset creation tool, and GraphQL
-schema/query tools. It uses stdio by default and an Entra client-credentials
-identity.
+(BDP), with REST read tools, GraphQL schema and query tools, and a small set of
+write tools (dataset creation, point and measurement-value updates) that are off
+unless you turn read-only mode off. It uses stdio by default and an Entra
+client-credentials identity.
 
 ## Quick start
 

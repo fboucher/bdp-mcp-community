@@ -98,6 +98,16 @@ export class BdpClient {
     });
   }
 
+  /** Send a JSON Patch document (RFC 6902). BDP supports only `replace` operations. */
+  async patchJson(path: string, operations: unknown): Promise<BdpResponse> {
+    const url = new URL(`${this.config.baseUrl}${path}`);
+    return this.requestJson(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json-patch+json' },
+      body: JSON.stringify(operations),
+    });
+  }
+
   private async requestJson(url: URL, options: RequestInit): Promise<BdpResponse> {
     let token = await this.getToken();
     let response = await this.request(url, token, options);
@@ -116,6 +126,8 @@ export class BdpClient {
       if (response.status >= 500) throw new BdpError(`BDP service failed (HTTP ${response.status}); try again later`);
       throw new BdpError(`BDP request failed (HTTP ${response.status})`);
     }
+    // 204 No Content is a documented success for writes (for example PATCH /api/MeasurementValues/{id}).
+    if (response.status === 204) return { data: null, headers: response.headers };
     try {
       return { data: await response.json(), headers: response.headers };
     } catch {

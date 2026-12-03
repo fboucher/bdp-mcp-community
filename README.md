@@ -199,16 +199,21 @@ read-only and destructive.
 
 Omitted tools are unavailable for both discovery and invocation. These gates
 are not a replacement for BDP permissions or client-side approval. The
-non-destructive write tool `bdp_create_dataset` is omitted by default; enabling
-writes exposes it. No destructive tools are currently registered. GraphQL
-mutations and subscriptions are rejected independently of the flags.
+non-destructive write tools `bdp_create_dataset` and `bdp_update_point` are omitted
+by default; enabling writes exposes them. No destructive tools are currently
+registered. `bdp_graphql_query` rejects GraphQL mutations and subscriptions
+independently of the flags; the only mutation the server sends is the fixed
+`updatePoint` text inside `bdp_update_point`.
 
 ## Tools and development
 
 The server exposes `bdp_list_sites`, spatial organization/building/floor/space
 tools, device and source listing, dataset retrieval, current and historical
 measurement-value tools, `bdp_graphql_schema`, and `bdp_graphql_query`.
-When writes are enabled, `bdp_create_dataset` accepts a non-empty `name`, a
+When writes are enabled, `bdp_update_point` writes one value (`pointId` GUID and
+`newValue` text, number or boolean) through the GraphQL `updatePoint` mutation and
+returns BDP's `statusCode`, `identity` and `metadata`. BDP decides whether the point is
+writeable. `bdp_create_dataset` accepts a non-empty `name`, a
 future UTC `expiresOn` timestamp, and `members` containing optional GUID arrays
 for `buildings`, `floors`, `spaces`, `devices`, or `measurementValues`.
 List tools accept offset pagination (`take`, default 20, capped at 100; `skip`,

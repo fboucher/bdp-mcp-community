@@ -5,26 +5,20 @@ import { BdpError } from '../bdp-client.js';
 import type { Config } from '../config.js';
 import {
   DEFAULT_TAKE,
+  commissionedStatusSchema,
   errorContent,
   guidSchema,
-  isUtcTimestamp,
   listQuery,
-  nameContainsFilter,
+  metadataSchema,
+  nameContainsSchema,
+  nameOrderBySchema,
+  ontologyTypeSchema,
   pagedContent,
   page,
   paginationSchema,
+  referenceIdSchema,
 } from './read-tools-common.js';
 import { registerSafeTool } from './register-safe-tool.js';
-
-const nameContains = z.string().min(1).optional()
-  .describe('Return only records whose name contains this text (BDP $filter contains(name,...)).');
-
-const ontologyType = z.string().min(1).optional()
-  .describe('Filter by ontology type, for example Office or Conference_Room.');
-
-function timestamp(description: string) {
-  return z.string().optional().describe(`${description} ISO 8601 UTC timestamp ending in Z.`);
-}
 
 const entityTypes = {
   Organization: 'Organizations',
@@ -36,16 +30,17 @@ const entityTypes = {
   DeviceGroup: 'DeviceGroups',
   Source: 'Sources',
   DataSet: 'DataSets',
+  EventHub: 'EventHubs',
   MeasurementValue: 'MeasurementValues',
 } as const;
 
 export function registerSpatialTools(server: McpServer, client: BdpClient, config: Config): void {
   registerSafeTool(server, config, 'bdp_list_organizations', {
     description: 'List organizations available to the configured BDP identity, optionally filtered by name.',
-    inputSchema: { ...paginationSchema, nameContains },
+    inputSchema: { ...paginationSchema, nameContains: nameContainsSchema, orderBy: nameOrderBySchema },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, nameContains }) => {
-    const request = listQuery(take, skip, nameContainsFilter(nameContains));
+  }, async ({ take, skip, nameContains, orderBy }) => {
+    const request = listQuery(take, skip, { name: nameContains, orderBy });
     try {
       return pagedContent(await page(client, '/api/Organizations', request.query, request.take, request.skip), request.skip, request.take);
     } catch (error) {
@@ -55,31 +50,30 @@ export function registerSpatialTools(server: McpServer, client: BdpClient, confi
 
   registerSafeTool(server, config, 'bdp_list_buildings', {
     description:
-      'List buildings. Pass siteId to list the buildings of one site (paging only). ' +
-      'Without siteId you can also filter by ontologyType and by update time.',
+      'List buildings. Pass siteId or organizationId (not both) to list only the buildings of that site or organization.',
     inputSchema: {
       ...paginationSchema,
-      siteId: guidSchema.optional().describe('List only the buildings of this site. Cannot be combined with the other filters.'),
-      ontologyType,
-      updatedAfter: timestamp('Only records updated after this time.'),
-      updatedBefore: timestamp('Only records updated before this time.'),
+      siteId: guidSchema.optional().describe('List only the buildings of this site.'),
+      organizationId: guidSchema.optional().describe('List only the buildings of this organization.'),
+      nameContains: nameContainsSchema,
+      referenceId: referenceIdSchema,
+      metadata: metadataSchema,
+      includeCounts: z.boolean().optional()
+        .describe('Also return device and measurement counts per building. Slower, so only ask for it when needed.'),
+      orderBy: nameOrderBySchema,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, siteId, ontologyType, updatedAfter, updatedBefore }) => {
+  }, async ({ take, skip, siteId, organizationId, nameContains, ...filters }) => {
     try {
-      const filters = { ontologyType, updatedAfter, updatedBefore };
-      const used = Object.entries(filters).filter(([, value]) => value !== undefined).map(([key]) => key);
-      if (siteId !== undefined && used.length > 0) {
-        throw new BdpError(`siteId cannot be combined with ${used.join(', ')}: listing a site's buildings only supports paging`);
+      if (siteId !== undefined && organizationId !== undefined) {
+        throw new BdpError('Provide siteId or organizationId, not both');
       }
-      for (const key of ['updatedAfter', 'updatedBefore'] as const) {
-        const value = filters[key];
-        if (value !== undefined && !isUtcTimestamp(value)) {
-          throw new BdpError(`${key} must be a valid ISO-8601 UTC timestamp ending in Z`);
-        }
-      }
-      const request = listQuery(take, skip, filters);
-      const path = siteId === undefined ? '/api/Buildings' : `/api/Sites/${encodeURIComponent(siteId)}/Buildings`;
+      const request = listQuery(take, skip, { name: nameContains, ...filters });
+      const path = siteId !== undefined
+        ? `/api/Sites/${encodeURIComponent(siteId)}/Buildings`
+        : organizationId !== undefined
+          ? `/api/Organizations/${encodeURIComponent(organizationId)}/Buildings`
+          : '/api/Buildings';
       return pagedContent(await page(client, path, request.query, request.take, request.skip), request.skip, request.take);
     } catch (error) {
       return errorContent(error, 'Unexpected error while listing buildings');
@@ -87,15 +81,18 @@ export function registerSpatialTools(server: McpServer, client: BdpClient, confi
   });
 
   registerSafeTool(server, config, 'bdp_list_floors', {
-    description: 'List floors belonging to a building, optionally filtered by name.',
+    description: 'List floors belonging to a building.',
     inputSchema: {
       ...paginationSchema,
-      nameContains,
       buildingId: guidSchema.describe('Building that contains the floors.'),
+      nameContains: nameContainsSchema,
+      referenceId: referenceIdSchema,
+      metadata: metadataSchema,
+      orderBy: nameOrderBySchema,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, nameContains, buildingId }) => {
-    const request = listQuery(take, skip, nameContainsFilter(nameContains));
+  }, async ({ take, skip, buildingId, nameContains, ...filters }) => {
+    const request = listQuery(take, skip, { name: nameContains, ...filters });
     try {
       const path = `/api/Buildings/${encodeURIComponent(buildingId)}/Floors`;
       return pagedContent(await page(client, path, request.query, request.take, request.skip), request.skip, request.take);
@@ -105,25 +102,25 @@ export function registerSpatialTools(server: McpServer, client: BdpClient, confi
   });
 
   registerSafeTool(server, config, 'bdp_list_spaces', {
-    description:
-      'List the spaces of exactly one floor or one building. ' +
-      'ontologyType only works together with buildingId, because BDP does not offer it when listing by floor.',
+    description: 'List the spaces of exactly one floor or one building.',
     inputSchema: {
       ...paginationSchema,
       floorId: guidSchema.optional().describe('Floor that contains the spaces.'),
       buildingId: guidSchema.optional().describe('Building that contains the spaces.'),
-      ontologyType,
+      nameContains: nameContainsSchema,
+      referenceId: referenceIdSchema,
+      metadata: metadataSchema,
+      ontologyType: ontologyTypeSchema,
+      commissionedStatus: commissionedStatusSchema,
+      orderBy: nameOrderBySchema,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, floorId, buildingId, ontologyType }) => {
+  }, async ({ take, skip, floorId, buildingId, nameContains, ...filters }) => {
     try {
       if ((floorId === undefined) === (buildingId === undefined)) {
         throw new BdpError('Provide exactly one parent scope: floorId or buildingId');
       }
-      if (floorId !== undefined && ontologyType !== undefined) {
-        throw new BdpError('ontologyType can only be used with buildingId, not floorId');
-      }
-      const request = listQuery(take, skip, { ontologyType });
+      const request = listQuery(take, skip, { name: nameContains, ...filters });
       const path = floorId !== undefined
         ? `/api/Floors/${encodeURIComponent(floorId)}/Spaces`
         : `/api/Buildings/${encodeURIComponent(buildingId!)}/Spaces`;
@@ -134,7 +131,8 @@ export function registerSpatialTools(server: McpServer, client: BdpClient, confi
   });
 
   registerSafeTool(server, config, 'bdp_get_entity', {
-    description: 'Retrieve one organization, site, building, floor, space, device, group, source, dataset, or measurement by its ID.',
+    description:
+      'Retrieve one organization, site, building, floor, space, device, device group, source, dataset, event hub, or measurement value by its ID.',
     inputSchema: {
       entityType: z.enum(Object.keys(entityTypes) as [keyof typeof entityTypes, ...(keyof typeof entityTypes)[]])
         .describe('Type of entity to retrieve.'),

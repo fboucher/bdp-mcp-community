@@ -200,24 +200,47 @@ read-only and destructive.
 
 Omitted tools are unavailable for both discovery and invocation. These gates
 are not a replacement for BDP permissions or client-side approval. The
-non-destructive write tools `bdp_create_dataset`, `bdp_update_point` and
-`bdp_update_measurement_value` are omitted by default; enabling writes exposes them. No destructive tools are currently
-registered. `bdp_graphql_query` rejects GraphQL mutations and subscriptions
-independently of the flags; the only mutation the server sends is the fixed
-`updatePoint` text inside `bdp_update_point`.
+non-destructive write tools `bdp_create_dataset`, `bdp_update_dataset`,
+`bdp_update_point` and `bdp_update_measurement_value` are omitted by default;
+enabling writes exposes them. The one destructive tool, `bdp_delete_dataset`,
+also needs `MCP_ALLOW_DESTRUCTIVE=true`. `bdp_graphql_query` rejects GraphQL
+mutations and subscriptions independently of the flags; the only mutation the
+server sends is the fixed `updatePoint` text inside `bdp_update_point`.
 
 ## Tools and development
 
-The server exposes `bdp_list_sites`, spatial organization/building/floor/space
-tools, device and source listing, dataset retrieval, current and historical
-measurement-value tools, `bdp_graphql_schema`, and `bdp_graphql_query`.
-When writes are enabled, `bdp_update_point` writes one value (`pointId` GUID and
-`newValue` text, number or boolean) through the GraphQL `updatePoint` mutation and
-returns BDP's `statusCode`, `identity` and `metadata`. BDP decides whether the point is
-writeable. `bdp_update_measurement_value` writes one value (`measurementValueId` GUID and a
-number, boolean or text `value`) with a REST JSON Patch replace; BDP answers 200 or 204. `bdp_create_dataset` accepts a non-empty `name`, a
-future UTC `expiresOn` timestamp, and `members` containing optional GUID arrays
-for `buildings`, `floors`, `spaces`, `devices`, or `measurementValues`.
+Read tools (always available):
+
+- **Spatial hierarchy:** `bdp_list_organizations`, `bdp_list_sites`, `bdp_list_buildings`,
+  `bdp_list_floors`, `bdp_list_spaces`, and `bdp_get_entity` for any one item by ID.
+- **Equipment and sources:** `bdp_list_devices`, `bdp_list_device_groups`, `bdp_list_sources`,
+  `bdp_list_event_hubs`.
+- **Values:** `bdp_get_measurement_values` (current values for a building, floor, space, device,
+  device group, or dataset) and `bdp_get_historical_values` (time series for a measurement value,
+  device, device group, space, floor, or building).
+- **Datasets:** `bdp_list_datasets`, `bdp_get_dataset`.
+- **GraphQL:** `bdp_graphql_schema` and the read-only `bdp_graphql_query`.
+
+List tools take filters that match BDP's REST API: `nameContains` (sent as BDP's `name`
+filter), `referenceId`, `metadata`, `ontologyType`, `commissionedStatus` and `orderBy`
+where BDP supports them. BDP returns only commissioned records unless you pass
+`commissionedStatus`. Most list tools need exactly one parent ID, for example a `floorId` or
+`buildingId`.
+
+Write tools (hidden unless `MCP_READ_ONLY=false`):
+
+- `bdp_update_point` writes one value (`pointId` GUID and `newValue` text, number or boolean)
+  through the GraphQL `updatePoint` mutation and returns BDP's `statusCode`, `identity` and
+  `metadata`.
+- `bdp_update_measurement_value` writes one number (`measurementValueId` GUID and `value`) with a
+  REST JSON Patch replace. BDP answers 204 No Content.
+- `bdp_create_dataset` takes a non-empty `name`, a future UTC `expiresOn` timestamp, and `members`
+  with optional GUID arrays for `buildings`, `floors`, `spaces`, `devices` and `measurementValues`.
+- `bdp_update_dataset` changes a dataset's `name`, `expiresOn` or `members`. Members are replaced as
+  a whole, not merged.
+- `bdp_delete_dataset` (also needs `MCP_ALLOW_DESTRUCTIVE=true`) deletes one dataset. The buildings,
+  devices and values it pointed at are not deleted.
+
 List tools accept offset pagination (`take`, default 20, capped at 100; `skip`,
 default 0) and return an `items` plus `pagination` JSON envelope. Recognized
 response headers provide continuation metadata; otherwise `hasMore` is unknown
@@ -226,9 +249,8 @@ item boundary and include a continuation hint.
 
 GraphQL requests use `<BDP_BASE_URL>/graphql`, API version `3.0`, and bounded
 responses. A 401 triggers one token renewal and retry. Errors are surfaced
-without exposing HTTP response bodies. Some REST routes and filters remain
-implementation assumptions pending access to the canonical OpenAPI bundle; see
-the tool registrations before relying on them.
+without exposing HTTP response bodies. The REST routes and filters follow the
+BDP REST API (OpenAPI) v3 specification.
 
 See the [public BDP documentation](https://github.com/SchneiderElectricBuildings/BuildingDataPlatform)
 for API and access resources, and the [tool development guide](docs/adding-a-tool.md)

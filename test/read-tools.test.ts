@@ -68,25 +68,37 @@ describe('REST read tools over an in-memory MCP connection', () => {
     ['bdp_list_organizations', {}, '/api/Organizations'],
     ['bdp_list_buildings', {}, '/api/Buildings'],
     ['bdp_list_buildings', { siteId: id }, `/api/Sites/${id}/Buildings`],
+    ['bdp_list_buildings', { organizationId: id }, `/api/Organizations/${id}/Buildings`],
+    ['bdp_list_sites', {}, '/api/Sites'],
+    ['bdp_list_sites', { organizationId: id }, `/api/Organizations/${id}/Sites`],
     ['bdp_list_floors', { buildingId: id }, `/api/Buildings/${id}/Floors`],
     ['bdp_list_spaces', { buildingId: id }, `/api/Buildings/${id}/Spaces`],
     ['bdp_list_spaces', { floorId: id }, `/api/Floors/${id}/Spaces`],
     ['bdp_get_entity', { entityType: 'Building', id }, `/api/Buildings/${id}`],
     ['bdp_list_devices', { spaceId: id }, `/api/Spaces/${id}/Devices`],
     ['bdp_list_devices', { buildingId: id }, `/api/Buildings/${id}/Devices`],
+    ['bdp_list_devices', { floorId: id }, `/api/Floors/${id}/Devices`],
     ['bdp_list_devices', { sourceId: id }, `/api/Sources/${id}/Devices`],
     ['bdp_list_device_groups', { sourceId: id }, `/api/Sources/${id}/DeviceGroups`],
     ['bdp_list_device_groups', { buildingId: id }, `/api/Buildings/${id}/DeviceGroups`],
     ['bdp_list_sources', {}, '/api/Sources'],
     ['bdp_list_datasets', {}, '/api/DataSets'],
     ['bdp_get_dataset', { datasetId: id }, `/api/DataSets/${id}`],
-    ['bdp_get_dataset_measurement_values', { datasetId: id }, `/api/DataSets/${id}/MeasurementValues`],
+    ['bdp_list_event_hubs', {}, '/api/EventHubs'],
+    ['bdp_get_entity', { entityType: 'EventHub', id }, `/api/EventHubs/${id}`],
+    ['bdp_get_measurement_values', { buildingId: id }, `/api/Buildings/${id}/MeasurementValues`],
+    ['bdp_get_measurement_values', { floorId: id }, `/api/Floors/${id}/MeasurementValues`],
+    ['bdp_get_measurement_values', { spaceId: id }, `/api/Spaces/${id}/MeasurementValues`],
     ['bdp_get_measurement_values', { deviceId: id }, `/api/Devices/${id}/MeasurementValues`],
-    [
-      'bdp_get_historical_values',
-      { measurementValueId: id, startTime: '2025-01-01T00:00:00Z', endTime: '2025-01-02T00:00:00Z' },
-      `/api/MeasurementValues/${id}/HistoricalValues`,
-    ],
+    ['bdp_get_measurement_values', { deviceGroupId: id }, `/api/DeviceGroups/${id}/MeasurementValues`],
+    ['bdp_get_measurement_values', { datasetId: id }, `/api/DataSets/${id}/MeasurementValues`],
+    // The spec spells the single-measurement history route in the singular.
+    ['bdp_get_historical_values', { measurementValueId: id }, `/api/MeasurementValue/${id}/HistoricalValues`],
+    ['bdp_get_historical_values', { deviceId: id }, `/api/Devices/${id}/HistoricalValues`],
+    ['bdp_get_historical_values', { deviceGroupId: id }, `/api/DeviceGroups/${id}/HistoricalValues`],
+    ['bdp_get_historical_values', { spaceId: id }, `/api/Spaces/${id}/HistoricalValues`],
+    ['bdp_get_historical_values', { floorId: id }, `/api/Floors/${id}/HistoricalValues`],
+    ['bdp_get_historical_values', { buildingId: id }, `/api/Buildings/${id}/HistoricalValues`],
   ])('calls the expected endpoint for %s', async (tool, args, expectedPath) => {
     const { result, apiRequests } = await callTool(tool, { ...args, take: 1000, skip: 3 });
     expect(result.isError).not.toBe(true);
@@ -169,107 +181,99 @@ describe('REST read tools over an in-memory MCP connection', () => {
     }
   });
 
-  describe('documented filters only', () => {
-    it('sends the documented ontologyType and update-time filters for all buildings', async () => {
-      const { apiRequests } = await callTool('bdp_list_buildings', {
-        ontologyType: 'Building',
-        updatedAfter: '2025-01-01T00:00:00Z',
-        updatedBefore: '2025-02-01T00:00:00.5Z',
-      });
-      expect(apiRequests[0]?.pathname).toBe('/api/Buildings');
-      expect(Object.fromEntries(apiRequests[0]!.searchParams)).toEqual({
-        ontologyType: 'Building',
-        updatedAfter: '2025-01-01T00:00:00Z',
-        updatedBefore: '2025-02-01T00:00:00.5Z',
-        take: '20',
-        skip: '0',
-      });
+  const query = (url: URL | undefined) => Object.fromEntries(url!.searchParams);
+
+  describe('query parameters follow the BDP OpenAPI spec', () => {
+    it('never sends OData parameters', async () => {
+      const { apiRequests } = await callTool('bdp_list_organizations', { nameContains: 'x', take: 5, skip: 1 });
+      expect([...apiRequests[0]!.searchParams.keys()].filter((key) => key.startsWith('$'))).toEqual([]);
     });
 
-    it('lists a site\'s buildings with paging only, and never sends siteId as a query parameter', async () => {
-      const { apiRequests } = await callTool('bdp_list_buildings', { siteId: id });
-      expect(Object.fromEntries(apiRequests[0]!.searchParams)).toEqual({ take: '20', skip: '0' });
-    });
-
-    it.each([
-      [{ ontologyType: 'Building' }, 'ontologyType'],
-      [{ updatedAfter: '2025-01-01T00:00:00Z' }, 'updatedAfter'],
-    ])('rejects siteId combined with a filter the site route ignores (%j)', async (extra, name) => {
-      const { result, apiRequests } = await callTool('bdp_list_buildings', { siteId: id, ...extra });
-      expect(result.isError).toBe(true);
-      expect(resultText(result)).toContain(`siteId cannot be combined with ${name}`);
-      expect(apiRequests).toHaveLength(0);
-    });
-
-    it.each(['2025-01-01', '2025-02-30T00:00:00Z', '2025-01-01T00:00:00+02:00', 'yesterday'])(
-      'rejects the invalid timestamp %s before any API call',
-      async (bad) => {
-        const { result, apiRequests } = await callTool('bdp_list_buildings', { updatedAfter: bad });
-        expect(result.isError).toBe(true);
-        expect(resultText(result)).toContain('updatedAfter must be a valid ISO-8601 UTC timestamp');
-        expect(apiRequests).toHaveLength(0);
-      },
-    );
-
-    it('maps nameContains to the documented $filter and escapes single quotes', async () => {
+    it('maps nameContains to the plain name parameter, URL-encoded, with no quote escaping', async () => {
       for (const [tool, args] of [
         ['bdp_list_organizations', {}],
+        ['bdp_list_sites', {}],
+        ['bdp_list_buildings', {}],
         ['bdp_list_floors', { buildingId: id }],
+        ['bdp_list_spaces', { floorId: id }],
+        ['bdp_list_devices', { floorId: id }],
+        ['bdp_list_sources', {}],
+        ['bdp_list_datasets', {}],
+        ['bdp_list_event_hubs', {}],
+        ['bdp_get_measurement_values', { deviceId: id }],
       ] as const) {
-        const { apiRequests } = await callTool(tool, { ...args, nameContains: "O'Brien" });
-        expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'O''Brien')");
-        expect(apiRequests[0]?.searchParams.has('name')).toBe(false);
+        const { apiRequests } = await callTool(tool, { ...args, nameContains: "O'Brien & Sons" });
+        expect(apiRequests[0]?.searchParams.get('name')).toBe("O'Brien & Sons");
+        expect(apiRequests[0]?.searchParams.has('nameContains')).toBe(false);
       }
     });
 
-    it('does not offer an undocumented exact-name parameter on the spatial list tools', async () => {
-      // Unknown keys must not silently reach BDP as a query parameter that it may ignore.
-      const { apiRequests } = await callTool('bdp_list_floors', { buildingId: id, name: 'Level 1' });
-      expect(apiRequests.every((url) => !url.searchParams.has('name'))).toBe(true);
+    it('lists buildings with the spec filters only', async () => {
+      const { apiRequests } = await callTool('bdp_list_buildings', {
+        nameContains: 'HQ', referenceId: 'ref-1', metadata: 'name.contains("Area")', includeCounts: true, orderBy: 'NameDescending',
+      });
+      expect(apiRequests[0]?.pathname).toBe('/api/Buildings');
+      expect(query(apiRequests[0])).toEqual({
+        name: 'HQ', referenceId: 'ref-1', metadata: 'name.contains("Area")', includeCounts: 'true', orderBy: 'NameDescending', take: '20', skip: '0',
+      });
     });
 
-    it('lists spaces by building with ontologyType, and by floor without it', async () => {
-      const byBuilding = await callTool('bdp_list_spaces', { buildingId: id, ontologyType: 'Office' });
-      expect(byBuilding.apiRequests[0]?.pathname).toBe(`/api/Buildings/${id}/Spaces`);
-      expect(byBuilding.apiRequests[0]?.searchParams.get('ontologyType')).toBe('Office');
+    it('rejects siteId together with organizationId', async () => {
+      const { result, apiRequests } = await callTool('bdp_list_buildings', { siteId: id, organizationId: id });
+      expect(result.isError).toBe(true);
+      expect(apiRequests).toHaveLength(0);
+    });
 
-      const byFloor = await callTool('bdp_list_spaces', { floorId: id });
-      expect(byFloor.apiRequests[0]?.pathname).toBe(`/api/Floors/${id}/Spaces`);
-      expect(byFloor.apiRequests[0]?.searchParams.has('ontologyType')).toBe(false);
+    it('does not send the ontologyType or update-time filters that the buildings route does not have', async () => {
+      const { apiRequests } = await callTool('bdp_list_buildings', { ontologyType: 'Building', updatedAfter: '2025-01-01T00:00:00Z' });
+      expect(query(apiRequests[0])).toEqual({ take: '20', skip: '0' });
+    });
+
+    it('lists spaces by floor or building with the same filters', async () => {
+      for (const [scope, path] of [[{ buildingId: id }, `/api/Buildings/${id}/Spaces`], [{ floorId: id }, `/api/Floors/${id}/Spaces`]] as const) {
+        const { apiRequests } = await callTool('bdp_list_spaces', { ...scope, ontologyType: 'Office', commissionedStatus: 'All', referenceId: 'r' });
+        expect(apiRequests[0]?.pathname).toBe(path);
+        expect(query(apiRequests[0])).toEqual({ ontologyType: 'Office', commissionedStatus: 'All', referenceId: 'r', take: '20', skip: '0' });
+      }
     });
 
     it.each([
       [{}, 'exactly one parent scope'],
       [{ floorId: id, buildingId: id }, 'exactly one parent scope'],
-      [{ floorId: id, ontologyType: 'Office' }, 'ontologyType can only be used with buildingId'],
     ])('rejects invalid space scoping %j', async (args, message) => {
       const { result, apiRequests } = await callTool('bdp_list_spaces', args);
       expect(result.isError).toBe(true);
       expect(resultText(result)).toContain(message);
       expect(apiRequests).toHaveLength(0);
     });
-  });
 
-  describe('devices, device groups, sources and datasets: documented routes and filters only', () => {
-    it('sends ontologyType for devices by building, and nameContains for devices by space or source', async () => {
-      const byBuilding = await callTool('bdp_list_devices', { buildingId: id, ontologyType: 'Air_Temperature_Sensor_Equipment' });
-      expect(byBuilding.apiRequests[0]?.searchParams.get('ontologyType')).toBe('Air_Temperature_Sensor_Equipment');
-      expect(byBuilding.apiRequests[0]?.searchParams.has('$filter')).toBe(false);
-
-      for (const args of [{ spaceId: id }, { sourceId: id }]) {
-        const { apiRequests } = await callTool('bdp_list_devices', { ...args, nameContains: "Dave's" });
-        expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'Dave''s')");
-        expect(apiRequests[0]?.searchParams.has('ontologyType')).toBe(false);
+    it('sends every documented device filter on each of the four parent routes', async () => {
+      for (const scope of ['buildingId', 'floorId', 'spaceId', 'sourceId']) {
+        const { apiRequests } = await callTool('bdp_list_devices', {
+          [scope]: id,
+          nameContains: 'VAV',
+          referenceId: 'r',
+          ontologyType: 'Air_Temperature_Sensor_Equipment,Humidity_Sensor_Equipment',
+          productType: 'P1',
+          vendorIdentifier: 'v',
+          commissionedStatus: 'Decommissioned',
+          orderBy: 'NameDescending',
+        });
+        expect(query(apiRequests[0])).toEqual({
+          name: 'VAV', referenceId: 'r', ontologyType: 'Air_Temperature_Sensor_Equipment,Humidity_Sensor_Equipment',
+          productType: 'P1', vendorIdentifier: 'v', commissionedStatus: 'Decommissioned', orderBy: 'NameDescending', take: '20', skip: '0',
+        });
       }
     });
 
     it.each([
-      ['bdp_list_devices', { buildingId: id, nameContains: 'x' }, 'nameContains is not available with buildingId'],
-      ['bdp_list_devices', { spaceId: id, ontologyType: 'x' }, 'ontologyType can only be used with buildingId'],
-      ['bdp_list_devices', { sourceId: id, ontologyType: 'x' }, 'ontologyType can only be used with buildingId'],
-      ['bdp_list_device_groups', { buildingId: id, nameContains: 'x' }, 'nameContains is not available with buildingId'],
-      ['bdp_list_devices', {}, 'exactly one parent scope: buildingId, spaceId, sourceId'],
+      ['bdp_list_devices', {}, 'exactly one parent scope: buildingId, floorId, spaceId, sourceId'],
+      ['bdp_list_devices', { buildingId: id, spaceId: id }, 'exactly one parent scope'],
+      ['bdp_list_device_groups', {}, 'exactly one parent scope: buildingId, sourceId'],
       ['bdp_list_device_groups', { buildingId: id, sourceId: id }, 'exactly one parent scope: buildingId, sourceId'],
+      ['bdp_get_measurement_values', {}, 'exactly one parent scope'],
+      ['bdp_get_measurement_values', { deviceId: id, spaceId: id }, 'exactly one parent scope'],
+      ['bdp_get_historical_values', {}, 'exactly one parent scope'],
     ])('rejects %s with %j before any API call', async (tool, args, message) => {
       const { result, apiRequests } = await callTool(tool, args);
       expect(result.isError).toBe(true);
@@ -277,11 +281,28 @@ describe('REST read tools over an in-memory MCP connection', () => {
       expect(apiRequests).toHaveLength(0);
     });
 
-    it('does not offer parent routes that BDP does not document (devices by floor, groups by floor or space)', async () => {
+    it('does not offer parent routes that BDP does not have (device groups by floor or space)', async () => {
+      for (const args of [{ floorId: id }, { spaceId: id }]) {
+        const { result, apiRequests } = await callTool('bdp_list_device_groups', args);
+        expect(result.isError).toBe(true);
+        expect(apiRequests).toHaveLength(0);
+      }
+    });
+
+    it('lists device groups with the spec filters and no name filter', async () => {
+      const { apiRequests } = await callTool('bdp_list_device_groups', {
+        sourceId: id, referenceId: 'r', commissionedStatus: 'Commissioned', orderBy: 'SensorCountDescending', nameContains: 'AHU',
+      });
+      expect(apiRequests[0]?.pathname).toBe(`/api/Sources/${id}/DeviceGroups`);
+      expect(query(apiRequests[0])).toEqual({
+        referenceId: 'r', commissionedStatus: 'Commissioned', orderBy: 'SensorCountDescending', take: '20', skip: '0',
+      });
+    });
+
+    it('rejects an unknown commissionedStatus or orderBy value', async () => {
       for (const [tool, args] of [
-        ['bdp_list_devices', { floorId: id }],
-        ['bdp_list_device_groups', { floorId: id }],
-        ['bdp_list_device_groups', { spaceId: id }],
+        ['bdp_list_devices', { floorId: id, commissionedStatus: '1' }],
+        ['bdp_list_datasets', { orderBy: 'Newest' }],
       ] as const) {
         const { result, apiRequests } = await callTool(tool, args);
         expect(result.isError).toBe(true);
@@ -289,40 +310,75 @@ describe('REST read tools over an in-memory MCP connection', () => {
       }
     });
 
-    it('lists device groups by source with nameContains', async () => {
-      const { apiRequests } = await callTool('bdp_list_device_groups', { sourceId: id, nameContains: 'AHU' });
-      expect(apiRequests[0]?.pathname).toBe(`/api/Sources/${id}/DeviceGroups`);
-      expect(apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'AHU')");
+    it('filters sources by name, type and order', async () => {
+      const { apiRequests } = await callTool('bdp_list_sources', { nameContains: 'Gateway', type: 32, orderBy: 'NameAscending' });
+      expect(query(apiRequests[0])).toEqual({ name: 'Gateway', type: '32', orderBy: 'NameAscending', take: '20', skip: '0' });
+      const bad = await callTool('bdp_list_sources', { type: 3 });
+      expect(bad.result.isError).toBe(true);
     });
 
-    it('sends only paging to the sources list, and nameContains to the datasets list', async () => {
-      const sources = await callTool('bdp_list_sources', { name: 'Gateway' });
-      expect([...sources.apiRequests[0]!.searchParams.keys()].sort()).toEqual(['skip', 'take']);
-
-      const datasets = await callTool('bdp_list_datasets', { nameContains: 'Energy' });
-      expect(datasets.apiRequests[0]?.searchParams.get('$filter')).toBe("contains(name,'Energy')");
-      expect(datasets.apiRequests[0]?.searchParams.has('name')).toBe(false);
+    it('filters datasets by name and order', async () => {
+      const { apiRequests } = await callTool('bdp_list_datasets', { nameContains: 'Energy', orderBy: 'CreatedOnDescending' });
+      expect(query(apiRequests[0])).toEqual({ name: 'Energy', orderBy: 'CreatedOnDescending', take: '20', skip: '0' });
     });
 
-    it('sends only paging for dataset measurement values', async () => {
-      const { apiRequests } = await callTool('bdp_get_dataset_measurement_values', {
+    it('sends every documented measurement value filter, including commissionedStatus, for a dataset', async () => {
+      const { apiRequests } = await callTool('bdp_get_measurement_values', {
         datasetId: id,
-        commissionedStatus: '1',
+        nameContains: 'Temp',
+        ontologyType: 'Air_Temperature_Sensor',
+        unit: 'degC',
+        isWriteable: false,
+        referenceId: 'r',
+        metadata: 'value="x"',
+        updatedAfter: '2025-01-01T00:00:00Z',
+        context: 'Room',
+        commissionedStatus: 'All',
+        orderBy: 'TimestampDescending',
       });
-      expect([...apiRequests[0]!.searchParams.keys()].sort()).toEqual(['skip', 'take']);
+      expect(apiRequests[0]?.pathname).toBe(`/api/DataSets/${id}/MeasurementValues`);
+      expect(query(apiRequests[0])).toEqual({
+        name: 'Temp', ontologyType: 'Air_Temperature_Sensor', unit: 'degC', isWriteable: 'false', referenceId: 'r',
+        metadata: 'value="x"', updatedAfter: '2025-01-01T00:00:00Z', context: 'Room', commissionedStatus: 'All',
+        orderBy: 'TimestampDescending', take: '20', skip: '0',
+      });
+    });
+
+    it.each(['2025-01-01', '2025-02-30T00:00:00Z', '2025-01-01T00:00:00+02:00', 'yesterday'])(
+      'rejects the invalid updatedAfter %s before any API call',
+      async (bad) => {
+        const { result, apiRequests } = await callTool('bdp_get_measurement_values', { deviceId: id, updatedAfter: bad });
+        expect(result.isError).toBe(true);
+        expect(resultText(result)).toContain('updatedAfter must be a valid ISO-8601 UTC timestamp');
+        expect(apiRequests).toHaveLength(0);
+      },
+    );
+
+    it('rejects an unknown measurement context', async () => {
+      const { result, apiRequests } = await callTool('bdp_get_measurement_values', { deviceId: id, context: 'Garage' });
+      expect(result.isError).toBe(true);
+      expect(apiRequests).toHaveLength(0);
+    });
+
+    it('sends from, to and orderBy for historical values, all optional', async () => {
+      const full = await callTool('bdp_get_historical_values', {
+        deviceId: id, from: '2025-01-01T00:00:00Z', to: '2025-01-02T00:00:00Z', orderBy: 'TimestampDescending',
+      });
+      expect(query(full.apiRequests[0])).toEqual({
+        from: '2025-01-01T00:00:00Z', to: '2025-01-02T00:00:00Z', orderBy: 'TimestampDescending', take: '20', skip: '0',
+      });
+      const open = await callTool('bdp_get_historical_values', { measurementValueId: id });
+      expect(query(open.apiRequests[0])).toEqual({ take: '20', skip: '0' });
     });
   });
 
-  it('returns an empty measurement page and handles 413 and 424 explicitly', async () => {
+  it('returns an empty measurement page and handles 413, 424 and 429 explicitly', async () => {
     const empty = await callTool('bdp_get_measurement_values', { buildingId: id }, () => Response.json([]));
     expect(JSON.parse(resultText(empty.result)).items).toEqual([]);
 
-    for (const [status, message] of [[413, 'reduce take'], [424, 'upstream resource']] as const) {
-      const { result } = await callTool('bdp_get_historical_values', {
-        measurementValueId: id,
-        startTime: '2025-01-01T00:00:00Z',
-        endTime: '2025-01-02T00:00:00Z',
-      }, () => Response.json({ detail: 'private fixture' }, { status }));
+    for (const [status, message] of [[413, 'reduce take'], [424, 'upstream resource'], [429, 'too many requests']] as const) {
+      const { result } = await callTool('bdp_get_historical_values', { measurementValueId: id }, () =>
+        Response.json({ detail: 'private fixture' }, { status }));
       expect(result.isError).toBe(true);
       expect(resultText(result)).toContain(message);
       expect(resultText(result)).not.toContain('private fixture');
@@ -330,16 +386,12 @@ describe('REST read tools over an in-memory MCP connection', () => {
   });
 
   it('rejects non-UTC, invalid, and decreasing historical ranges without calling BDP', async () => {
-    for (const range of [
+    for (const [from, to] of [
       ['2025-01-01T00:00:00+00:00', '2025-01-02T00:00:00Z'],
       ['2025-02-31T00:00:00Z', '2025-03-01T00:00:00Z'],
       ['2025-01-02T00:00:00Z', '2025-01-01T00:00:00Z'],
     ]) {
-      const { result, apiRequests } = await callTool('bdp_get_historical_values', {
-        measurementValueId: id,
-        startTime: range[0],
-        endTime: range[1],
-      });
+      const { result, apiRequests } = await callTool('bdp_get_historical_values', { measurementValueId: id, from, to });
       expect(result.isError).toBe(true);
       expect(apiRequests).toHaveLength(0);
     }

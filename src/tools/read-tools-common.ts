@@ -16,9 +16,51 @@ export function isUtcTimestamp(value: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === match[1];
 }
 
-/** Documented OData-style name search: `$filter=contains(name,'x')`. Single quotes are doubled per OData. */
-export function nameContainsFilter(nameContains: string | undefined): { $filter?: string } {
-  return nameContains === undefined ? {} : { $filter: `contains(name,'${nameContains.replaceAll("'", "''")}')` };
+/**
+ * BDP's OpenAPI spec filters by name with a plain `name` query parameter (a "contains" match),
+ * not with an OData `$filter`.
+ */
+export const nameContainsSchema = z.string().min(1).optional()
+  .describe('Return only records whose name contains this text.');
+
+export const referenceIdSchema = z.string().min(1).optional()
+  .describe('Return only records whose referenceId contains this text.');
+
+export const metadataSchema = z.string().min(1).optional()
+  .describe('BDP metadata sub-query, for example: name.contains("Floor area") and value="12". Sent URL-encoded as the metadata filter.');
+
+export const ontologyTypeSchema = z.string().min(1).optional()
+  .describe('Filter by ontology type, for example Office or Air_Temperature_Sensor_Equipment.');
+
+/** BDP hides decommissioned records unless asked; make that visible to callers. */
+export const commissionedStatusSchema = z.enum(['All', 'Commissioned', 'Decommissioned']).optional()
+  .describe('Which records to return. BDP returns only Commissioned records when this is omitted.');
+
+export const nameOrderBySchema = z.enum(['NameAscending', 'NameDescending']).optional()
+  .describe('Result order (NameAscending when omitted).');
+
+/**
+ * Resolve exactly one parent scope to its list route, for example `/api/Floors/{id}/Devices`.
+ * `scopes` maps each input name to the route segment BDP uses for that parent.
+ */
+export function scopedRoute<Scopes extends Record<string, string>>(
+  resource: string,
+  scopes: Scopes,
+  ids: Partial<Record<keyof Scopes, string | undefined>>,
+): { scope: keyof Scopes; path: string } {
+  const selected = (Object.keys(scopes) as (keyof Scopes)[]).filter((scope) => ids[scope] !== undefined);
+  if (selected.length !== 1) {
+    throw new BdpError(`Provide exactly one parent scope: ${Object.keys(scopes).join(', ')}`);
+  }
+  const scope = selected[0]!;
+  return { scope, path: `/api/${scopes[scope]}/${encodeURIComponent(ids[scope]!)}/${resource}` };
+}
+
+/** Throw a clear error when a timestamp input is not a real ISO-8601 UTC time ending in Z. */
+export function requireUtcTimestamp(name: string, value: string | undefined): void {
+  if (value !== undefined && !isUtcTimestamp(value)) {
+    throw new BdpError(`${name} must be a valid ISO-8601 UTC timestamp ending in Z`);
+  }
 }
 
 export const paginationSchema = {

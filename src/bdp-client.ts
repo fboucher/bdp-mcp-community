@@ -108,6 +108,12 @@ export class BdpClient {
     });
   }
 
+  /** DELETE a resource. BDP answers 200 or 204 with no body. */
+  async deleteResource(path: string): Promise<BdpResponse> {
+    const url = new URL(`${this.config.baseUrl}${path}`);
+    return this.requestJson(url, { method: 'DELETE' });
+  }
+
   private async requestJson(url: URL, options: RequestInit): Promise<BdpResponse> {
     let token = await this.getToken();
     let response = await this.request(url, token, options);
@@ -121,15 +127,17 @@ export class BdpClient {
       if (response.status === 400) throw new BdpError('BDP returned HTTP 400; check the request fields');
       if (response.status === 403) throw new BdpError('BDP returned HTTP 403; the identity is not authorized to access this resource');
       if (response.status === 404) throw new BdpError('BDP returned HTTP 404; the requested resource was not found');
-      if (response.status === 413) throw new BdpError('BDP returned HTTP 413; reduce take or narrow the request');
+      if (response.status === 413) throw new BdpError('BDP returned HTTP 413; the request or response is too large: reduce take, narrow the request, or send fewer items');
+      if (response.status === 429) throw new BdpError('BDP returned HTTP 429; too many requests, wait a moment and try again');
       if (response.status === 424) throw new BdpError('BDP returned HTTP 424; a required upstream resource could not be reached');
       if (response.status >= 500) throw new BdpError(`BDP service failed (HTTP ${response.status}); try again later`);
       throw new BdpError(`BDP request failed (HTTP ${response.status})`);
     }
-    // 204 No Content is a documented success for writes (for example PATCH /api/MeasurementValues/{id}).
+    // 204 No Content (PATCH /api/MeasurementValues/{id}) and empty 200 bodies (DELETE /api/DataSets/{id}) are documented write successes.
     if (response.status === 204) return { data: null, headers: response.headers };
     try {
-      return { data: await response.json(), headers: response.headers };
+      const text = await response.text();
+      return { data: text.trim() === '' ? null : JSON.parse(text), headers: response.headers };
     } catch {
       throw new BdpError('BDP returned invalid JSON');
     }

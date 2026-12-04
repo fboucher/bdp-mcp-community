@@ -106,7 +106,7 @@ describe(TOOL, () => {
     }
   });
 
-  it.each([[0], [-3.5], [true], [false], ['Occupied'], ['']])('keeps the JSON type of %j', async (value) => {
+  it.each([[0], [-3.5], [21], [1e-7]])('sends the JSON number %j unchanged', async (value) => {
     const { client, requests, close } = await connect();
     try {
       const result = await client.callTool({ name: TOOL, arguments: { measurementValueId: id, value } });
@@ -131,10 +131,11 @@ describe(TOOL, () => {
   it.each([
     ['an invalid GUID', { measurementValueId: 'not-a-guid', value: 1 }],
     ['a missing value', { measurementValueId: id }],
+    ['a boolean value', { measurementValueId: id, value: true }],
+    ['a text value', { measurementValueId: id, value: '21' }],
     ['a null value', { measurementValueId: id, value: null }],
     ['an object value', { measurementValueId: id, value: { a: 1 } }],
     ['a non-finite number', { measurementValueId: id, value: Number.POSITIVE_INFINITY }],
-    ['an oversized string', { measurementValueId: id, value: 'x'.repeat(257) }],
   ])('rejects %s before any API call', async (_label, args) => {
     const { client, requests, close } = await connect();
     try {

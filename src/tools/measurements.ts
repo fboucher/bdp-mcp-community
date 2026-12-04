@@ -4,55 +4,80 @@ import type { BdpClient } from '../bdp-client.js';
 import { BdpError } from '../bdp-client.js';
 import type { Config } from '../config.js';
 import {
+  commissionedStatusSchema,
   errorContent,
   guidSchema,
-  isUtcTimestamp,
   listQuery,
+  metadataSchema,
+  nameContainsSchema,
   pagedContent,
   page,
   paginationSchema,
+  referenceIdSchema,
+  requireUtcTimestamp,
+  scopedRoute,
 } from './read-tools-common.js';
 import { registerSafeTool } from './register-safe-tool.js';
 
-const measurementScopes = {
-  buildingId: { route: 'Buildings', description: 'Building to scope the results to.' },
-  floorId: { route: 'Floors', description: 'Floor to scope the results to.' },
-  spaceId: { route: 'Spaces', description: 'Space to scope the results to.' },
-  deviceId: { route: 'Devices', description: 'Device to scope the results to.' },
-  deviceGroupId: { route: 'DeviceGroups', description: 'Device group to scope the results to.' },
+/** Parent routes of the BDP OpenAPI spec (v3) for current measurement values. */
+const valueScopes = {
+  buildingId: 'Buildings',
+  floorId: 'Floors',
+  spaceId: 'Spaces',
+  deviceId: 'Devices',
+  deviceGroupId: 'DeviceGroups',
+  datasetId: 'DataSets',
 } as const;
 
-const measurementScopeSchema = {
-  buildingId: guidSchema.optional().describe(measurementScopes.buildingId.description),
-  floorId: guidSchema.optional().describe(measurementScopes.floorId.description),
-  spaceId: guidSchema.optional().describe(measurementScopes.spaceId.description),
-  deviceId: guidSchema.optional().describe(measurementScopes.deviceId.description),
-  deviceGroupId: guidSchema.optional().describe(measurementScopes.deviceGroupId.description),
-};
+/**
+ * Parent routes for historical values. The spec spells the single-measurement route
+ * `/api/MeasurementValue/{id}/HistoricalValues` (singular), unlike `/api/MeasurementValues/{id}`.
+ */
+const historyScopes = {
+  buildingId: 'Buildings',
+  floorId: 'Floors',
+  spaceId: 'Spaces',
+  deviceId: 'Devices',
+  deviceGroupId: 'DeviceGroups',
+  measurementValueId: 'MeasurementValue',
+} as const;
 
-function measurementPath(ids: Record<string, string | undefined>): string {
-  const selected = Object.entries(measurementScopes).filter(([id]) => ids[id] !== undefined);
-  if (selected.length !== 1) {
-    throw new BdpError('Provide exactly one scope: buildingId, floorId, spaceId, deviceId, or deviceGroupId');
-  }
-  const [id, scope] = selected[0]!;
-  return `/api/${scope.route}/${encodeURIComponent(ids[id]!)}/MeasurementValues`;
-}
+const scope = (what: string) => guidSchema.optional().describe(`Scope the results to this ${what} (give exactly one scope).`);
+
+const MEASUREMENT_CONTEXTS = ['Room', 'Building', 'Level', 'Site', 'outdoorSpace', 'Zone', 'Wing', 'None'] as const;
 
 export function registerMeasurementTools(server: McpServer, client: BdpClient, config: Config): void {
   registerSafeTool(server, config, 'bdp_get_measurement_values', {
-    description: 'List current measurement values for exactly one building, floor, space, device, or device group.',
+    description:
+      'List current measurement values (sensor readings, setpoints, states) for exactly one building, floor, space, ' +
+      'device, device group, or dataset. Each item includes its id, value, unit, timestamp and isWriteable.',
     inputSchema: {
       ...paginationSchema,
-      ...measurementScopeSchema,
-      commissionedStatus: z.string().min(1).optional()
-        .describe('Optionally filter by the BDP commissioned status.'),
+      buildingId: scope('building'),
+      floorId: scope('floor'),
+      spaceId: scope('space'),
+      deviceId: scope('device'),
+      deviceGroupId: scope('device group'),
+      datasetId: scope('dataset'),
+      nameContains: nameContainsSchema,
+      ontologyType: z.string().min(1).optional().describe('Return only values whose ontology type contains this text.'),
+      unit: z.string().min(1).optional().describe('Return only values whose unit contains this text.'),
+      isWriteable: z.boolean().optional().describe('true for only writeable values (setpoints), false for only read-only ones.'),
+      referenceId: referenceIdSchema,
+      metadata: metadataSchema,
+      updatedAfter: z.string().optional().describe('Only values that changed after this ISO 8601 UTC timestamp ending in Z.'),
+      context: z.enum(MEASUREMENT_CONTEXTS).optional().describe('Return only values with this context.'),
+      commissionedStatus: commissionedStatusSchema,
+      orderBy: z.enum(['TimestampAscending', 'TimestampDescending']).optional().describe('Result order.'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, buildingId, floorId, spaceId, deviceId, deviceGroupId, commissionedStatus }) => {
-    const request = listQuery(take, skip, { commissionedStatus });
+  }, async ({ take, skip, buildingId, floorId, spaceId, deviceId, deviceGroupId, datasetId, nameContains, ...filters }) => {
     try {
-      const path = measurementPath({ buildingId, floorId, spaceId, deviceId, deviceGroupId });
+      const { path } = scopedRoute('MeasurementValues', valueScopes, {
+        buildingId, floorId, spaceId, deviceId, deviceGroupId, datasetId,
+      });
+      requireUtcTimestamp('updatedAfter', filters.updatedAfter);
+      const request = listQuery(take, skip, { name: nameContains, ...filters });
       return pagedContent(await page(client, path, request.query, request.take, request.skip), request.skip, request.take);
     } catch (error) {
       return errorContent(error, 'Unexpected error while retrieving measurement values');
@@ -60,22 +85,34 @@ export function registerMeasurementTools(server: McpServer, client: BdpClient, c
   });
 
   registerSafeTool(server, config, 'bdp_get_historical_values', {
-    description: 'Retrieve time-ordered historical values for one measurement GUID within a UTC time range.',
+    description:
+      'Retrieve historical (time-series) values for exactly one measurement value, device, device group, space, floor, or building, ' +
+      'optionally within a UTC time range. Prefer one measurementValueId or deviceId: a wide scope with a long range returns a lot of data.',
     inputSchema: {
-      measurementValueId: guidSchema.describe('GUID of the measurement value.'),
-      startTime: z.string().describe('Inclusive UTC timestamp in ISO 8601 form, ending in Z.'),
-      endTime: z.string().describe('Exclusive UTC timestamp in ISO 8601 form, ending in Z.'),
-      order: z.enum(['asc', 'desc']).optional().describe('Timestamp ordering (default asc).'),
       ...paginationSchema,
+      measurementValueId: scope('measurement value'),
+      deviceId: scope('device'),
+      deviceGroupId: scope('device group'),
+      spaceId: scope('space'),
+      floorId: scope('floor'),
+      buildingId: scope('building'),
+      from: z.string().optional().describe('Start of the time range, ISO 8601 UTC timestamp ending in Z.'),
+      to: z.string().optional().describe('End of the time range, ISO 8601 UTC timestamp ending in Z.'),
+      orderBy: z.enum(['TimestampAscending', 'TimestampDescending']).optional()
+        .describe('Result order (TimestampAscending when omitted).'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-  }, async ({ take, skip, measurementValueId, startTime, endTime, order = 'asc' }) => {
-    if (!isUtcTimestamp(startTime) || !isUtcTimestamp(endTime) || Date.parse(startTime) >= Date.parse(endTime)) {
-      return errorContent(new BdpError('startTime and endTime must be valid, increasing ISO-8601 UTC timestamps ending in Z'), 'Invalid time range');
-    }
-    const request = listQuery(take, skip, { startTime, endTime, order });
+  }, async ({ take, skip, buildingId, floorId, spaceId, deviceId, deviceGroupId, measurementValueId, from, to, orderBy }) => {
     try {
-      const path = `/api/MeasurementValues/${encodeURIComponent(measurementValueId)}/HistoricalValues`;
+      const { path } = scopedRoute('HistoricalValues', historyScopes, {
+        buildingId, floorId, spaceId, deviceId, deviceGroupId, measurementValueId,
+      });
+      requireUtcTimestamp('from', from);
+      requireUtcTimestamp('to', to);
+      if (from !== undefined && to !== undefined && Date.parse(from) >= Date.parse(to)) {
+        throw new BdpError('from must be earlier than to');
+      }
+      const request = listQuery(take, skip, { from, to, orderBy });
       return pagedContent(await page(client, path, request.query, request.take, request.skip), request.skip, request.take);
     } catch (error) {
       return errorContent(error, 'Unexpected error while retrieving historical values');

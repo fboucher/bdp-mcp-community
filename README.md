@@ -220,6 +220,9 @@ Read tools (always available):
   device, device group, space, floor, or building).
 - **Datasets:** `bdp_list_datasets`, `bdp_get_dataset`.
 - **GraphQL:** `bdp_graphql_schema` and the read-only `bdp_graphql_query`.
+- **Curated GraphQL:** `bdp_building_overview` (levels with room counts, optionally zones) and
+  `bdp_find_equipment_points` (points in a building by Brick class, writeability or name; returns the
+  point ids that `bdp_update_point` needs).
 
 List tools take filters that match BDP's REST API: `nameContains` (sent as BDP's `name`
 filter), `referenceId`, `metadata`, `ontologyType`, `commissionedStatus` and `orderBy`
